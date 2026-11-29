@@ -1,12 +1,17 @@
 import React, { useRef, useState } from 'react';
-import { ListMusic } from 'lucide-react';
+import { ListMusic, SkipForward } from 'lucide-react';
 
-// Baris lagu yang bisa digeser ke kanan untuk menambah ke antrean (seperti Spotify)
-export default function SwipeRow({ onSwipe, color, className, onClick, disabled = false, children }) {
+// Baris lagu yang bisa digeser:
+//  - ke kanan  -> tambah ke antrean (onSwipe)
+//  - ke kiri   -> putar berikutnya (onSwipeLeft)
+export default function SwipeRow({ onSwipe, onSwipeLeft, color, leftColor = '#334155', className, onClick, disabled = false, children }) {
   const [dx, setDx] = useState(0);
   const st = useRef(null);
   const moved = useRef(false);
   const THRESH = 70;
+  const maxR = onSwipe ? 110 : 0;
+  const maxL = onSwipeLeft ? 110 : 0;
+
   const down = (e) => {
     if (disabled) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -27,26 +32,39 @@ export default function SwipeRow({ onSwipe, color, className, onClick, disabled 
       }
     }
     moved.current = true;
-    setDx(Math.max(0, Math.min(110, ddx * 0.8)));
+    setDx(Math.max(-maxL, Math.min(maxR, ddx * 0.8)));
   };
   const end = () => {
     const s0 = st.current;
     st.current = null;
     if (!s0) return;
-    if (s0.lock && dx >= THRESH) {
+    if (s0.lock && dx >= THRESH && onSwipe) {
       onSwipe();
+      navigator.vibrate?.(10);
+    } else if (s0.lock && dx <= -THRESH && onSwipeLeft) {
+      onSwipeLeft();
       navigator.vibrate?.(10);
     }
     setDx(0);
   };
+
+  const right = dx > 0;
   return (
     <div className="relative rounded-xl overflow-hidden">
       <div
-        className="absolute inset-0 flex items-center gap-2 pl-4 text-xs font-bold text-white"
-        style={{ background: color, opacity: Math.min(1, dx / THRESH) }}
+        className={`absolute inset-0 flex items-center gap-2 text-xs font-bold text-white ${right ? 'pl-4 justify-start' : 'pr-4 justify-end'}`}
+        style={{ background: right ? color : leftColor, opacity: Math.min(1, Math.abs(dx) / THRESH) }}
         aria-hidden="true"
       >
-        <ListMusic className="w-4 h-4" /> {dx >= THRESH ? 'Lepas untuk tambah ke antrean' : 'Geser: tambah ke antrean'}
+        {right ? (
+          <>
+            <ListMusic className="w-4 h-4" /> {dx >= THRESH ? 'Lepas untuk tambah ke antrean' : 'Geser: tambah ke antrean'}
+          </>
+        ) : (
+          <>
+            {-dx >= THRESH ? 'Lepas untuk putar berikutnya' : 'Geser: putar berikutnya'} <SkipForward className="w-4 h-4" />
+          </>
+        )}
       </div>
       <div
         onPointerDown={down}
@@ -72,4 +90,3 @@ export default function SwipeRow({ onSwipe, color, className, onClick, disabled 
     </div>
   );
 }
-

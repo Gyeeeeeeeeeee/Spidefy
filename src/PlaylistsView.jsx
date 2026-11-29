@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   ArrowUp,
@@ -18,9 +19,13 @@ import {
   ListPlus,
   RefreshCw,
   Video,
+  Share2,
+  Download,
+  Copy,
 } from 'lucide-react';
 import { seedQueries, API_BASE } from './reco.js';
 import SwipeRow from './SwipeRow.jsx';
+import { encodePlaylist, decodePlaylist, shareLink } from './playlistShare.js';
 
 /* ---------- Helpers ---------- */
 
@@ -869,8 +874,127 @@ function AddSongsSheet({ suit, pl, songs, onToggle, onClose, onPreview, onStopPr
 
 /* ---------- Daftar playlist (seperti "Koleksi Kamu") ---------- */
 
-export function PlaylistLibrary({ suit, playlists, onOpen, onCreate }) {
+/* ---------- Bagikan & impor playlist lewat link / kode ---------- */
+
+function PlaylistShareSheet({ suit, pl, onClose }) {
+  const [code, setCode] = useState('');
+  const [copied, setCopied] = useState('');
+  useEffect(() => {
+    let off = false;
+    encodePlaylist(pl).then((c) => {
+      if (!off) setCode(c);
+    });
+    return () => {
+      off = true;
+    };
+  }, [pl]);
+  const link = code ? shareLink(code) : '';
+  const copy = async (text, what) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      } catch {
+        // abaikan
+      }
+    }
+    setCopied(what);
+    setTimeout(() => setCopied(''), 1800);
+  };
+  const nativeShare = async () => {
+    try {
+      if (navigator.share) await navigator.share({ title: pl.name, text: `Dengerin playlist "${pl.name}" di SpideyFy`, url: link });
+      else copy(link, 'link');
+    } catch {
+      // dibatalkan
+    }
+  };
+  return createPortal(
+    <div className="fixed inset-0 z-[300] flex items-end sm:items-center justify-center bg-black/70" onClick={onClose}>
+      <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-[#101018] border border-white/10 p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="text-sm font-extrabold text-white">Bagikan playlist</div>
+            <div className="text-[11px] text-neutral-400">{pl.name} • {pl.tracks.length} lagu</div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Tutup" className="p-2 rounded-full bg-white/10 text-white"><X className="w-4 h-4" /></button>
+        </div>
+        <textarea readOnly value={link || 'Menyiapkan link…'} rows={3} onFocus={(e) => e.target.select()} className="w-full rounded-xl bg-black/40 border border-white/10 text-[11px] text-neutral-200 p-2.5 outline-none break-all" />
+        {link.length > 6000 && <p className="text-[11px] text-amber-300">Playlist ini besar, jadi link-nya panjang. Kalau gagal dibuka, pakai tombol Salin kode.</p>}
+        <div className="grid grid-cols-3 gap-2">
+          <button type="button" disabled={!link} onClick={() => copy(link, 'link')} className="py-2.5 rounded-xl text-xs font-bold text-white bg-white/10 active:scale-95 disabled:opacity-50 inline-flex items-center justify-center gap-1.5">
+            {copied === 'link' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />} Salin link
+          </button>
+          <button type="button" disabled={!code} onClick={() => copy(code, 'kode')} className="py-2.5 rounded-xl text-xs font-bold text-white bg-white/10 active:scale-95 disabled:opacity-50 inline-flex items-center justify-center gap-1.5">
+            {copied === 'kode' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />} Salin kode
+          </button>
+          <button type="button" disabled={!link} onClick={nativeShare} className="py-2.5 rounded-xl text-xs font-bold text-white active:scale-95 disabled:opacity-50 inline-flex items-center justify-center gap-1.5" style={{ backgroundColor: suit.primary }}>
+            <Share2 className="w-3.5 h-3.5" /> Bagikan
+          </button>
+        </div>
+        <p className="text-[11px] text-neutral-500">Teman bisa buka link-nya di browser, atau tempel link/kode ini lewat tombol Impor di Koleksi.</p>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function ImportPlaylistSheet({ suit, initialCode, onImport, onClose }) {
+  const [text, setText] = useState(initialCode || '');
+  const [res, setRes] = useState(null); // null | 'bad' | { name, tracks }
+  const [busy, setBusy] = useState(false);
+  const read = async (val) => {
+    setBusy(true);
+    const d = await decodePlaylist(val);
+    setRes(d || 'bad');
+    setBusy(false);
+  };
+  useEffect(() => {
+    if (initialCode) read(initialCode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return createPortal(
+    <div className="fixed inset-0 z-[300] flex items-end sm:items-center justify-center bg-black/70" onClick={onClose}>
+      <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-[#101018] border border-white/10 p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between">
+          <div className="text-sm font-extrabold text-white">Impor playlist</div>
+          <button type="button" onClick={onClose} aria-label="Tutup" className="p-2 rounded-full bg-white/10 text-white"><X className="w-4 h-4" /></button>
+        </div>
+        <textarea value={text} onChange={(e) => { setText(e.target.value); setRes(null); }} rows={3} placeholder="Tempel link atau kode playlist dari temanmu" className="w-full rounded-xl bg-black/40 border border-white/10 text-[11px] text-white placeholder-neutral-500 p-2.5 outline-none" />
+        {res === 'bad' && <p className="text-[11px] text-red-400">Link/kode tidak bisa dibaca. Pastikan tersalin utuh.</p>}
+        {res && res !== 'bad' && (
+          <div className="rounded-xl bg-white/[0.06] p-2.5">
+            <div className="text-sm font-bold text-white truncate">{res.name}</div>
+            <div className="text-[11px] text-neutral-400">{res.tracks.length} lagu</div>
+          </div>
+        )}
+        {res && res !== 'bad' ? (
+          <button type="button" onClick={() => { onImport(res); onClose(); }} className="w-full py-3 rounded-2xl text-sm font-extrabold text-white active:scale-[0.98]" style={{ backgroundColor: suit.primary }}>
+            Impor ke koleksiku
+          </button>
+        ) : (
+          <button type="button" disabled={busy || !text.trim()} onClick={() => read(text)} className="w-full py-3 rounded-2xl text-sm font-extrabold text-white disabled:opacity-50 active:scale-[0.98]" style={{ backgroundColor: suit.primary }}>
+            {busy ? 'Membaca…' : 'Baca playlist'}
+          </button>
+        )}
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+export function PlaylistLibrary({ suit, playlists, onOpen, onCreate, onImport, importCode, onImportClose }) {
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(!!importCode);
+  useEffect(() => {
+    if (importCode) setImporting(true);
+  }, [importCode]);
 
   return (
     <div className="space-y-1">
@@ -880,6 +1004,14 @@ export function PlaylistLibrary({ suit, playlists, onOpen, onCreate }) {
           Koleksi Kamu
         </div>
         <div className="flex-1 h-px" style={{ background: `linear-gradient(90deg, ${suit.primary}, transparent)` }} />
+        <button
+          type="button"
+          onClick={() => setImporting(true)}
+          aria-label="Impor playlist"
+          className="w-9 h-9 rounded-full flex items-center justify-center text-white bg-white/10 active:scale-90"
+        >
+          <Download className="w-4 h-4" />
+        </button>
         <button
           type="button"
           onClick={() => setCreating(true)}
@@ -919,6 +1051,18 @@ export function PlaylistLibrary({ suit, playlists, onOpen, onCreate }) {
         </button>
       ))}
 
+      {importing && (
+        <ImportPlaylistSheet
+          suit={suit}
+          initialCode={importCode || ''}
+          onImport={(d) => onImport && onImport(d)}
+          onClose={() => {
+            setImporting(false);
+            if (onImportClose) onImportClose();
+          }}
+        />
+      )}
+
       {creating && (
         <PlaylistEditor
           suit={suit}
@@ -948,6 +1092,7 @@ export function PlaylistDetail({
   onBack,
   onPlay,
   onQueue,
+  onQueueNext,
   onPreview,
   onStopPreview,
   previewId,
@@ -963,6 +1108,7 @@ export function PlaylistDetail({
   const [editMode, setEditMode] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
+  const [showShare, setShowShare] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const rootRef = useRef(null);
 
@@ -1139,6 +1285,13 @@ export function PlaylistDetail({
           </button>
           <button
             type="button"
+            onClick={() => setShowShare(true)}
+            className="shrink-0 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-black/40 text-sm font-bold text-white active:scale-95"
+          >
+            <Share2 className="w-4 h-4" /> Bagikan
+          </button>
+          <button
+            type="button"
             onClick={() => setShowInfo(true)}
             className="shrink-0 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-black/40 text-sm font-bold text-white active:scale-95"
           >
@@ -1165,6 +1318,7 @@ export function PlaylistDetail({
               color={suit.primary}
               disabled={editMode}
               onSwipe={() => onQueue && onQueue(t)}
+              onSwipeLeft={() => onQueueNext && onQueueNext(t)}
               onClick={() => !editMode && onPlay(pl, t)}
               className="flex items-center gap-3 px-1 py-1.5 rounded-lg cursor-pointer active:bg-white/[0.06]"
             >
@@ -1232,6 +1386,8 @@ export function PlaylistDetail({
           );
         })}
       </div>
+
+      {showShare && <PlaylistShareSheet suit={suit} pl={pl} onClose={() => setShowShare(false)} />}
 
       {showAdd && (
         <AddSongsSheet suit={suit} pl={pl} songs={songs} onToggle={onToggleTrack} onClose={() => setShowAdd(false)} onPreview={onPreview} onStopPreview={onStopPreview} previewId={previewId} previewState={previewState} previewProg={previewProg} />

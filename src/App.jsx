@@ -37,10 +37,13 @@ import {
   Shuffle,
   Moon,
   GripVertical,
+  Share2,
+  Radio,
 } from 'lucide-react';
 import { PlaylistLibrary, PlaylistDetail } from './PlaylistsView.jsx';
 import CoverImg from './CoverImg.jsx';
 import SwipeRow from './SwipeRow.jsx';
+import LyricShareSheet from './LyricShare.jsx';
 import { seedQueries, fetchSongs, mergeAlternating, shuffle, artistOf, API_BASE } from './reco.js';
 
 // Paksa YouTube IFrame & WebView mengira layar selalu aktif (tidak pernah hidden/pause)
@@ -1434,7 +1437,7 @@ function RecapCard({ suit, onPlay }) {
   );
 }
 
-function HomeView({ songs, currentTrack, isPlaying, suit, onPlay, onQueue, history = [], seeds = [], ownedIds = new Set() }) {
+function HomeView({ songs, currentTrack, isPlaying, suit, onPlay, onQueue, onQueueNext, history = [], seeds = [], ownedIds = new Set() }) {
   const h = new Date().getHours();
   const greet = h < 11 ? 'Selamat pagi' : h < 15 ? 'Selamat siang' : h < 18 ? 'Selamat sore' : 'Selamat malam';
   const quick = songs.slice(0, 6);
@@ -1514,7 +1517,7 @@ function HomeView({ songs, currentTrack, isPlaying, suit, onPlay, onQueue, histo
           </div>
         )}
         {top.slice(1).map((t, i) => (
-          <SwipeRow key={t.id} color={suit.primary} onSwipe={() => onQueue && onQueue(t)} onClick={() => onPlay(t)} className="flex items-center gap-3 px-2 py-1.5 rounded-xl cursor-pointer hover:bg-white/[0.06] active:scale-[0.99] transition">
+          <SwipeRow key={t.id} color={suit.primary} onSwipe={() => onQueue && onQueue(t)} onSwipeLeft={() => onQueueNext && onQueueNext(t)} onClick={() => onPlay(t)} className="flex items-center gap-3 px-2 py-1.5 rounded-xl cursor-pointer hover:bg-white/[0.06] active:scale-[0.99] transition">
             <span className="w-8 text-center text-2xl font-black italic tabular-nums" style={outline}>{i + 2}</span>
             <CoverImg src={t.cover} videoId={t.videoId || t.id} alt={t.title} className="w-11 h-11 rounded-lg object-cover shrink-0 border border-white/10" />
             <div className="min-w-0 flex-1">
@@ -1556,7 +1559,7 @@ function ChibiSpidey({ color }) {
 
 const HomeViewM = React.memo(HomeView);
 
-function NoLyrics({ suit, loading, instrumental, seed }) {
+function NoLyrics({ suit, loading, instrumental, seed, onRetry }) {
   const idx = String(seed || '').split('').reduce((a, c) => a + c.charCodeAt(0), 0) % SPIDEY_QUOTES.length;
   return (
     <div className="flex flex-col items-center text-center gap-3 py-4 px-3">
@@ -1570,6 +1573,11 @@ function NoLyrics({ suit, loading, instrumental, seed }) {
         <span className="text-[10px] font-black uppercase tracking-widest" style={{ color: suit.primary }}>
           {instrumental ? 'Instrumental' : 'Lirik tidak ditemukan'}
         </span>
+      )}
+      {!loading && !instrumental && onRetry && (
+        <button type="button" onClick={onRetry} className="px-3 py-1.5 rounded-full bg-white/10 text-[11px] font-bold text-white active:scale-95 transition">
+          Coba cari lagi
+        </button>
       )}
     </div>
   );
@@ -1911,6 +1919,14 @@ export default function MusicPlayer() {
   const shuffleBagRef = useRef([]);
   const shuffleHistoryRef = useRef([]);
   const [fullLyrics, setFullLyrics] = useState(false);
+  const RATES = [0.75, 1, 1.25, 1.5, 2];
+  const [playbackRate, setPlaybackRate] = useState(() => {
+    const r = Number(readSaved('spideyfy-rate', 1));
+    return RATES.includes(r) ? r : 1;
+  });
+  const [showLyricShare, setShowLyricShare] = useState(false);
+  const [lyricSearch, setLyricSearch] = useState(false);
+  const [importCode, setImportCode] = useState('');
   const [lyricsClosing, setLyricsClosing] = useState(false);
   const closeFullLyrics = () => {
     if (lyricsClosing) return;
@@ -2393,7 +2409,7 @@ export default function MusicPlayer() {
   }, [currentTrack?.id]);
 
   // Fetch lyrics from LRCLIB (pencocokan ketat; instrumental = tanpa lirik)
-  const loadLyricsForTrack = useCallback(async (track) => {
+  const loadLyricsForTrack = useCallback(async (track, attempt = 0) => {
     if (!track) return;
     const reqId = ++lyricsReqRef.current;
     const isStale = () => reqId !== lyricsReqRef.current;
@@ -2462,6 +2478,7 @@ export default function MusicPlayer() {
     }
 
     setLyricsSource('Searching LRCLIB...');
+    let netFail = false; // true = gagal karena jaringan (bukan "lirik memang tidak ada")
     try {
       const variants = titleVariants(track.title, track.artist);
       const firstArtist = firstArtistOf(track.artist);
@@ -2493,6 +2510,7 @@ export default function MusicPlayer() {
             await new Promise((res) => setTimeout(res, 700));
             if (isStale()) return null;
           }
+          netFail = true;
           return null;
         };
         const art = firstArtist ? `&artist_name=${encodeURIComponent(firstArtist)}` : '';
@@ -2687,9 +2705,18 @@ export default function MusicPlayer() {
         }
       }
     } catch {
-      // Fallback below
+      netFail = true;
     }
     if (isStale()) return;
+
+    // Gagal karena jaringan/server: coba lagi otomatis (jangan langsung "Tanpa lirik")
+    if (netFail && attempt < 3) {
+      setLyricsSource('Searching LRCLIB...');
+      await new Promise((r) => setTimeout(r, 2500 * (attempt + 1)));
+      if (isStale()) return;
+      loadLyricsForTrack(track, attempt + 1);
+      return;
+    }
 
     setLyrics([]);
     setLyricsSource('Tanpa lirik');
@@ -2801,16 +2828,31 @@ export default function MusicPlayer() {
             .slice(0, 6)
         );
       }
-      fetchFromYtMusicProxy(q);
+      fetchFromYtMusicProxy(lyricSearch ? `${q} lirik lyrics` : q);
     }, 350);
     return () => clearTimeout(timer);
-  }, [searchQuery, fetchFromYtMusicProxy]);
+  }, [searchQuery, fetchFromYtMusicProxy, lyricSearch]);
 
   useEffect(() => {
     if (currentTrack) {
       loadLyricsForTrack(currentTrack);
     }
   }, [currentTrack, loadLyricsForTrack]);
+
+  // Lirik kosong karena sinyal putus? Coba lagi otomatis saat internet balik / app dibuka lagi
+  useEffect(() => {
+    const retry = () => {
+      if (currentTrack && lyrics.length === 0 && lyricsSource !== 'Instrumental' && lyricsSource !== 'Searching LRCLIB...') {
+        loadLyricsForTrack(currentTrack);
+      }
+    };
+    window.addEventListener('online', retry);
+    window.addEventListener('focus', retry);
+    return () => {
+      window.removeEventListener('online', retry);
+      window.removeEventListener('focus', retry);
+    };
+  }, [currentTrack, lyrics.length, lyricsSource, loadLyricsForTrack]);
 
   const handleSelectTrack = useCallback((rawTrack, autoPlay = true, queue = null) => {
     if (!rawTrack) return;
@@ -2915,6 +2957,8 @@ export default function MusicPlayer() {
   const playFromListRef = useRef(null);
   playFromListRef.current = (t) => handleSelectTrack(t, true);
   const playFromList = useCallback((t) => playFromListRef.current(t), []);
+  const queueNextFromListRef = useRef(null);
+  const queueNextFromList = useCallback((t) => { if (queueNextFromListRef.current) queueNextFromListRef.current(t); }, []);
   const queueFromListRef = useRef(null);
   const queueFromList = useCallback((t) => { if (queueFromListRef.current) queueFromListRef.current(t); }, []);
 
@@ -2949,6 +2993,42 @@ export default function MusicPlayer() {
     restorePlayerVolume();
     setIsPlaying(false);
   }, [restorePlayerVolume]);
+
+  // Kecepatan putar (disimpan; dipasang ulang tiap ganti lagu karena pemutar bisa mereset)
+  useEffect(() => {
+    writeSaved('spideyfy-rate', playbackRate);
+    const apply = () => {
+      try {
+        const pl = ytPlayerRef.current;
+        if (pl && typeof pl.setPlaybackRate === 'function') pl.setPlaybackRate(playbackRate);
+      } catch {
+        // abaikan
+      }
+    };
+    apply();
+    const t1 = setTimeout(apply, 800);
+    const t2 = setTimeout(apply, 2500);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [playbackRate, currentTrack?.id, isPlaying]);
+  const cycleRate = () => setPlaybackRate((r) => RATES[(RATES.indexOf(r) + 1) % RATES.length]);
+
+  // Buka link playlist teman (#pl=...)
+  useEffect(() => {
+    try {
+      const m = String(window.location.hash || '').match(/pl=([A-Za-z0-9_-]+)/);
+      if (m) {
+        setImportCode(m[1]);
+        setActiveCatalogTab('playlists');
+        setMobilePane('catalog');
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    } catch {
+      // abaikan
+    }
+  }, []);
 
   // ===== Preview reff (popup "Tambahkan lagu") =====
   const [previewState, setPreviewState] = useState('idle'); // idle | loading | playing
@@ -3303,6 +3383,48 @@ export default function MusicPlayer() {
     navigator.vibrate?.(10);
   };
   queueFromListRef.current = (t) => addToQueue(t, false);
+  queueNextFromListRef.current = (t) => addToQueue(t, true);
+
+  // Radio dari satu lagu: putar lagunya, antrean diisi lagu-lagu serupa
+  const startRadio = async (track) => {
+    if (!track) return;
+    setPickerTrack(null);
+    flashQueue('Menyiapkan radio...');
+    const art = artistOf(track);
+    const queries = [`${art} songs`, ...seedQueries([track], 1), `${track.title} ${art} mix`].filter(Boolean);
+    const ctl = new AbortController();
+    const to = setTimeout(() => ctl.abort(), 9000);
+    try {
+      const lists = await Promise.all(queries.map((q) => fetchSongs(q, ctl.signal).catch(() => [])));
+      const seen = new Set([track.id]);
+      const merged = mergeAlternating(lists, 60).filter((s) => {
+        if (!s || seen.has(s.id)) return false;
+        seen.add(s.id);
+        return true;
+      });
+      const picked = shuffle(merged).slice(0, 30);
+      if (!picked.length) {
+        flashQueue('Radio belum bisa disiapkan');
+        return;
+      }
+      handleSelectTrack(track, true, null);
+      setUserQueue(picked.map(slimTrack));
+      flashQueue('Radio dimulai');
+    } catch {
+      flashQueue('Radio gagal, coba lagi');
+    } finally {
+      clearTimeout(to);
+    }
+  };
+
+  // Impor playlist dari link / kode teman
+  const importPlaylist = (data) => {
+    if (!data || !Array.isArray(data.tracks) || !data.tracks.length) return;
+    const pl = { id: `up-${Date.now()}`, name: data.name, desc: data.desc || '', cover: null, coverVideoId: null, tracks: data.tracks.map(slimTrack) };
+    setUserPlaylists((prev) => [...prev, pl]);
+    setOpenPlaylistId(pl.id);
+    flashQueue('Playlist diimpor');
+  };
   const removeFromQueue = (id) => setUserQueue((q) => q.filter((x) => x.id !== id));
   const moveInQueue = (id, dir) =>
     setUserQueue((q) => {
@@ -3836,6 +3958,8 @@ export default function MusicPlayer() {
   };
 
   // Musik tetap jalan di latar belakang & layar mati (aplikasi Android)
+  const bgOnRef = useRef(false);
+  const bgOffTimerRef = useRef(null);
   useEffect(() => {
     try {
       const bg = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.BackgroundMode;
@@ -3849,14 +3973,24 @@ export default function MusicPlayer() {
           // abaikan
         }
       };
+      // Service latar belakang dijaga tetap hidup: jangan dimatikan saat jeda singkat / pergantian lagu,
+      // karena Android 12+ tidak mengizinkan service dinyalakan lagi dari latar belakang (app jadi mati sendiri).
+      clearTimeout(bgOffTimerRef.current);
       if (isPlaying) {
-        run('requestNotificationsPermission');
-        run('requestForegroundPermission');
-        run('enable', { title: 'SpideyFy', text: 'Musik sedang diputar', channelName: 'SpideyFy Player' });
+        if (!bgOnRef.current) {
+          run('requestNotificationsPermission');
+          run('requestForegroundPermission');
+          run('enable', { title: 'SpideyFy', text: 'Musik sedang diputar', channelName: 'SpideyFy Player' });
+          bgOnRef.current = true;
+        }
         run('disableWebViewOptimizations');
-      } else {
-        run('enableWebViewOptimizations');
-        run('disable');
+      } else if (bgOnRef.current) {
+        // Baru dimatikan kalau sudah dijeda lama (30 menit)
+        bgOffTimerRef.current = setTimeout(() => {
+          run('enableWebViewOptimizations');
+          run('disable');
+          bgOnRef.current = false;
+        }, 30 * 60 * 1000);
       }
     } catch {
       // abaikan
@@ -3937,7 +4071,7 @@ export default function MusicPlayer() {
     setShowSuggest(false);
     e.preventDefault();
     rememberSearch(searchQuery);
-    fetchFromYtMusicProxy(searchQuery);
+    fetchFromYtMusicProxy(lyricSearch && searchQuery.trim() ? `${searchQuery.trim()} lirik lyrics` : searchQuery);
   };
 
   const handleCollectionClick = (sampleTrackId) => {
@@ -4190,7 +4324,7 @@ export default function MusicPlayer() {
                       }}
                       onFocus={() => setShowSuggest(true)}
                       onBlur={() => setTimeout(() => setShowSuggest(false), 150)}
-                      placeholder="Search songs, albums, artists, or playlists..."
+                      placeholder={lyricSearch ? 'Ketik potongan lirik yang kamu ingat...' : 'Search songs, albums, artists, or playlists...'}
                       className="w-full bg-black/45 focus:bg-black/65 text-xs sm:text-sm text-white placeholder-neutral-400 rounded-xl pl-9 pr-3 py-2 outline-none border border-white/10 focus:border-white/30 transition"
                     />
                     {showSuggest && suggestions.length > 0 && (
@@ -4210,6 +4344,17 @@ export default function MusicPlayer() {
                       </div>
                     )}
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setLyricSearch((v) => !v)}
+                    aria-pressed={lyricSearch}
+                    aria-label="Cari lewat potongan lirik"
+                    title="Cari lewat potongan lirik"
+                    className="p-2 rounded-xl shrink-0 active:scale-95 transition"
+                    style={lyricSearch ? { backgroundColor: suit.primary, color: '#fff' } : { backgroundColor: 'rgba(255,255,255,0.1)', color: '#d4d4d8' }}
+                  >
+                    <Mic2 className="w-4 h-4" />
+                  </button>
                   <button
                     type="submit"
                     disabled={isLoadingCatalog}
@@ -4306,6 +4451,7 @@ export default function MusicPlayer() {
                     suit={suit}
                     onPlay={playFromList}
                     onQueue={queueFromList}
+                    onQueueNext={queueNextFromList}
                     history={history}
                     seeds={tasteSeeds}
                     ownedIds={ownedIds}
@@ -4324,6 +4470,7 @@ export default function MusicPlayer() {
                         key={track.id}
                         color={suit.primary}
                         onSwipe={() => addToQueue(track, false)}
+                        onSwipeLeft={() => addToQueue(track, true)}
                         onClick={() => handleSelectTrack(track, true, showForYou ? forYou : null)}
                         className={`flex items-center gap-3 px-3 py-2 rounded-xl border cursor-pointer transition-all duration-200 hover:translate-x-0.5 active:scale-[0.99] ${
                           isSelected
@@ -4454,6 +4601,7 @@ export default function MusicPlayer() {
                     onBack={() => setOpenPlaylistId(null)}
                     onPlay={playFromPlaylistPage}
                     onQueue={queueFromList}
+                    onQueueNext={queueNextFromList}
                     onPreview={(t) => startPreview(t, 'sheet')}
                     onStopPreview={() => endPreview(true)}
                     previewId={previewId}
@@ -4474,6 +4622,9 @@ export default function MusicPlayer() {
                       playlists={userPlaylists}
                       onOpen={setOpenPlaylistId}
                       onCreate={createPlaylistFull}
+                      onImport={importPlaylist}
+                      importCode={importCode}
+                      onImportClose={() => setImportCode('')}
                     />
                     <div className="text-xs font-extrabold text-white pt-3">Playlist YouTube Music</div>
                     {catalog.playlists.map((pl) => (
@@ -4606,6 +4757,15 @@ export default function MusicPlayer() {
                     </button>
                     <button
                       type="button"
+                      onClick={cycleRate}
+                      aria-label="Kecepatan putar"
+                      className="min-w-[2.6rem] px-2 py-2 rounded-full bg-white/10 text-[11px] font-black tabular-nums active:scale-90 transition"
+                      style={{ color: playbackRate !== 1 ? suit.primary : '#e5e5e5' }}
+                    >
+                      {playbackRate}x
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setShowQueue(true)}
                       aria-label="Antrean"
                       className="relative p-2.5 rounded-full bg-white/10 text-neutral-200 active:scale-90 transition"
@@ -4718,7 +4878,7 @@ export default function MusicPlayer() {
                 }}
               >
                 {lyrics.length === 0 && (
-                  <NoLyrics suit={suit} loading={lyricsSource === 'Searching LRCLIB...'} instrumental={lyricsSource === 'Instrumental'} seed={currentTrack?.id} />
+                  <NoLyrics suit={suit} loading={lyricsSource === 'Searching LRCLIB...'} instrumental={lyricsSource === 'Instrumental'} seed={currentTrack?.id} onRetry={() => loadLyricsForTrack(currentTrack)} />
                 )}
                 {lyricsSynced && lyrics.length > 0 && (
                   <LyricDots show={activeLineIndex < 0 && currentTime < lyrics[0].time - 2} />
@@ -4969,6 +5129,17 @@ export default function MusicPlayer() {
               <span className="text-neutral-500">{'\u2212'} lebih cepat, + lebih lambat</span>
             </div>
           )}
+          {lyrics.length > 0 && (
+            <div className="px-4 pb-1 shrink-0 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setShowLyricShare(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 text-[11px] font-bold text-white active:scale-95 transition"
+              >
+                <Share2 className="w-3.5 h-3.5" /> Bagikan lirik
+              </button>
+            </div>
+          )}
           {lyricCands.length > 1 && (
             <div className="px-4 pb-1 shrink-0">
               <button
@@ -5013,7 +5184,7 @@ export default function MusicPlayer() {
             }}
           >
             {lyrics.length === 0 && (
-              <NoLyrics suit={suit} loading={lyricsSource === 'Searching LRCLIB...'} instrumental={lyricsSource === 'Instrumental'} seed={currentTrack?.id} />
+              <NoLyrics suit={suit} loading={lyricsSource === 'Searching LRCLIB...'} instrumental={lyricsSource === 'Instrumental'} seed={currentTrack?.id} onRetry={() => loadLyricsForTrack(currentTrack)} />
             )}
             {lyricsSynced && lyrics.length > 0 && (
               <LyricDots show={activeLineIndex < 0 && currentTime < lyrics[0].time - 2} />
@@ -5072,6 +5243,15 @@ export default function MusicPlayer() {
               <span>{formatDuration(currentTime)}</span>
               <button
                 type="button"
+                onClick={cycleRate}
+                aria-label="Kecepatan putar"
+                className="min-w-[2.6rem] px-2 py-2 rounded-full bg-white/10 text-[11px] font-black tabular-nums active:scale-90 transition"
+                style={{ color: playbackRate !== 1 ? suit.primary : '#e5e5e5' }}
+              >
+                {playbackRate}x
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowQueue(true)}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 text-[11px] font-bold text-white active:scale-95 transition"
               >
@@ -5117,6 +5297,8 @@ export default function MusicPlayer() {
         </div>,
         document.body
       )}
+
+      {showLyricShare && <LyricShareSheet suit={suit} track={currentTrack} lyrics={lyrics} activeIndex={activeLineIndex} onClose={() => setShowLyricShare(false)} />}
 
       <div ref={previewHostRef} aria-hidden="true" style={{ position: 'fixed', left: -9999, top: 0, width: 200, height: 200, pointerEvents: 'none', opacity: 0 }} />
 
@@ -5271,6 +5453,13 @@ export default function MusicPlayer() {
                   {previewState === 'idle' ? 'Ketuk untuk preview bagian reff (±22 detik)' : previewState === 'loading' ? 'Mencari bagian reff…' : 'Memutar bagian reff'}
                 </span>
               </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => startRadio(pickerTrack)}
+              className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-white/10 text-xs font-bold text-white active:scale-[0.98] transition"
+            >
+              <Radio className="w-4 h-4" /> Mulai radio dari lagu ini
             </button>
             <div className="grid grid-cols-2 gap-2">
               <button
