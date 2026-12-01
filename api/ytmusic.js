@@ -168,54 +168,30 @@ export default async function handler(req, res) {
       });
       return;
     }
-    let [songs, albums, artists, playlists] = await Promise.all([
+    // Pencarian biasa sering penuh versi tiruan (instrumental / tribute) dan lagu aslinya tidak ikut.
+    // Pencarian dengan tambahan "lirik lyrics" terbukti memunculkan versi aslinya, jadi dijalankan bersamaan
+    // lalu digabung (tanpa kamu perlu menyalakan mode lirik).
+    const addVariant = !/\b(lirik|lyrics?)\b/i.test(q);
+    let [songs, albums, artists, playlists, songsAlt] = await Promise.all([
       ytm.searchSongs(q),
       ytm.searchAlbums(q),
       ytm.searchArtists(q),
       ytm.searchPlaylists(q),
+      addVariant
+        ? Promise.race([
+            ytm.searchSongs(`${q} lirik lyrics`).catch(() => []),
+            new Promise((resolve) => setTimeout(() => resolve([]), 3500)),
+          ])
+        : Promise.resolve([]),
     ]);
-
-    // Kalau ketikan memuat nama artis, cari juga dengan susunan lain + ambil lagu-lagu artis itu,
-    // supaya versi aslinya pasti ikut (pencarian biasa sering penuh versi instrumental / tribute)
-    const dbg = { artist: null, fetched: 0, matched: 0, variants: 0, total: songs.length };
-    try {
-      const top = artists && artists[0];
-      const artistTokens = top ? toks(top.name) : [];
-      const rest = toks(q).filter((t) => !artistTokens.includes(t));
-      if (top && artistTokens.length && rest.length && norm(q).includes(norm(top.name))) {
-        dbg.artist = top.name;
-        const safe = async (fn) => {
-          try {
-            return await fn();
-          } catch {
-            return [];
-          }
-        };
-        const wait = (ms) => new Promise((resolve) => setTimeout(() => resolve([]), ms));
-        const titlePart = rest.join(' ');
-        const [fetched, v1, v2] = await Promise.all([
-          top.artistId ? Promise.race([safe(() => ytm.getArtistSongs(top.artistId)), wait(2500)]) : [],
-          Promise.race([safe(() => ytm.searchSongs(`${titlePart} ${top.name}`)), wait(3000)]),
-          Promise.race([safe(() => ytm.searchSongs(`${top.name} ${titlePart}`)), wait(3000)]),
-        ]);
-        const fl = Array.isArray(fetched) ? fetched : [];
-        const matched = fl.filter((s) => {
-          const tt = toks(s.name);
-          return rest.filter((t) => tt.includes(t)).length >= Math.ceil(rest.length * 0.67);
-        });
-        dbg.fetched = fl.length;
-        dbg.matched = matched.length;
-        dbg.variants = (Array.isArray(v1) ? v1.length : 0) + (Array.isArray(v2) ? v2.length : 0);
-        const seenIds = new Set();
-        songs = [...matched, ...(Array.isArray(v1) ? v1 : []), ...(Array.isArray(v2) ? v2 : []), ...songs].filter((s) => {
-          if (!s || !s.videoId || seenIds.has(s.videoId)) return false;
-          seenIds.add(s.videoId);
-          return true;
-        });
-      }
-    } catch {
-      // abaikan, pakai hasil pencarian biasa
-    }
+    const dbg = { variant: addVariant, base: songs.length, alt: Array.isArray(songsAlt) ? songsAlt.length : 0 };
+    const seenIds = new Set();
+    songs = [...songs, ...(Array.isArray(songsAlt) ? songsAlt : [])].filter((s) => {
+      if (!s || !s.videoId || seenIds.has(s.videoId)) return false;
+      seenIds.add(s.videoId);
+      return true;
+    });
+    dbg.total = songs.length;
 
     // Prioritaskan yang paling cocok dengan yang dicari (judul + artis)
     songs = rankByQuery(songs, q, (s) => ({ title: s.name, artist: s.artist?.name, extra: s.album?.name }));
@@ -223,7 +199,7 @@ export default async function handler(req, res) {
 
     res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=120');
     res.status(200).json({
-      rank: 4, // penanda versi pengurutan: kalau tidak ada di JSON, berarti server lama masih aktif
+      rank: 5, // penanda versi pengurutan: kalau tidak ada di JSON, berarti server lama masih aktif
       dbg,
       songs: songs.map((s) => ({
         videoId: s.videoId,
