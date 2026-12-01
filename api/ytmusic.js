@@ -39,8 +39,12 @@ function rankByQuery(list, q, pick) {
     let score = (titleHits / qt.length) * 3 + (titleHits / Math.max(1, tt.length)) * 2;
     if (nt && nq.includes(nt)) score += 2; // judul lagu muncul utuh di ketikan
     // Artis: nama artis utuh ada di ketikan = sangat kuat (Maroon 5 untuk "maroon 5 one more night")
-    if (na && nq.includes(na)) score += 5;
-    else if (at.some((t) => qt.includes(t))) score += 1.5;
+    if (na && nq.includes(na)) {
+      // Artis cocok. Kalau ketikan juga memuat judul, yang judulnya ikut cocok jauh di atas yang cuma artisnya sama.
+      const restQ = qt.filter((t) => !at.includes(t));
+      const titleCov = restQ.length ? restQ.filter((t) => tt.includes(t)).length / restQ.length : 1;
+      score += restQ.length ? (titleCov >= 0.67 ? 9 : 2.5) : 5;
+    } else if (at.some((t) => qt.includes(t))) score += 1.5;
     // Judul yang kelebihan kata (mis. "(Extended Mix)")
     score -= Math.min(tt.filter((t) => !qt.includes(t)).length, 6) * 0.15;
     // Versi tiruan: lihat judul, artis, dan album (mis. artis "Piano Dreamers", "White Knight Instrumental")
@@ -171,23 +175,39 @@ export default async function handler(req, res) {
       ytm.searchPlaylists(q),
     ]);
 
-    // Kalau ketikan memuat nama artis, tambahkan juga lagu-lagu asli artis itu
-    // (hasil pencarian biasa sering penuh versi instrumental / tribute)
+    // Kalau ketikan memuat nama artis, cari juga dengan susunan lain + ambil lagu-lagu artis itu,
+    // supaya versi aslinya pasti ikut (pencarian biasa sering penuh versi instrumental / tribute)
+    const dbg = { artist: null, fetched: 0, matched: 0, variants: 0, total: songs.length };
     try {
       const top = artists && artists[0];
       const artistTokens = top ? toks(top.name) : [];
       const rest = toks(q).filter((t) => !artistTokens.includes(t));
-      if (top && top.artistId && artistTokens.length && rest.length && norm(q).includes(norm(top.name))) {
-        const fetched = await Promise.race([
-          ytm.getArtistSongs(top.artistId),
-          new Promise((resolve) => setTimeout(() => resolve([]), 2500)),
+      if (top && artistTokens.length && rest.length && norm(q).includes(norm(top.name))) {
+        dbg.artist = top.name;
+        const safe = async (fn) => {
+          try {
+            return await fn();
+          } catch {
+            return [];
+          }
+        };
+        const wait = (ms) => new Promise((resolve) => setTimeout(() => resolve([]), ms));
+        const titlePart = rest.join(' ');
+        const [fetched, v1, v2] = await Promise.all([
+          top.artistId ? Promise.race([safe(() => ytm.getArtistSongs(top.artistId)), wait(2500)]) : [],
+          Promise.race([safe(() => ytm.searchSongs(`${titlePart} ${top.name}`)), wait(3000)]),
+          Promise.race([safe(() => ytm.searchSongs(`${top.name} ${titlePart}`)), wait(3000)]),
         ]);
-        const matched = (Array.isArray(fetched) ? fetched : []).filter((s) => {
+        const fl = Array.isArray(fetched) ? fetched : [];
+        const matched = fl.filter((s) => {
           const tt = toks(s.name);
           return rest.filter((t) => tt.includes(t)).length >= Math.ceil(rest.length * 0.67);
         });
+        dbg.fetched = fl.length;
+        dbg.matched = matched.length;
+        dbg.variants = (Array.isArray(v1) ? v1.length : 0) + (Array.isArray(v2) ? v2.length : 0);
         const seenIds = new Set();
-        songs = [...matched, ...songs].filter((s) => {
+        songs = [...matched, ...(Array.isArray(v1) ? v1 : []), ...(Array.isArray(v2) ? v2 : []), ...songs].filter((s) => {
           if (!s || !s.videoId || seenIds.has(s.videoId)) return false;
           seenIds.add(s.videoId);
           return true;
@@ -203,7 +223,8 @@ export default async function handler(req, res) {
 
     res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=120');
     res.status(200).json({
-      rank: 3, // penanda versi pengurutan: kalau tidak ada di JSON, berarti server lama masih aktif
+      rank: 4, // penanda versi pengurutan: kalau tidak ada di JSON, berarti server lama masih aktif
+      dbg,
       songs: songs.map((s) => ({
         videoId: s.videoId,
         title: s.name,
