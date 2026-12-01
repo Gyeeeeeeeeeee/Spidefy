@@ -44,7 +44,7 @@ import { PlaylistLibrary, PlaylistDetail } from './PlaylistsView.jsx';
 import CoverImg from './CoverImg.jsx';
 import SwipeRow from './SwipeRow.jsx';
 import LyricShareSheet from './LyricShare.jsx';
-import { seedQueries, fetchSongs, mergeAlternating, shuffle, artistOf, API_BASE } from './reco.js';
+import { seedQueries, fetchSongs, mergeAlternating, shuffle, artistOf, toSong, API_BASE } from './reco.js';
 
 // Paksa YouTube IFrame & WebView mengira layar selalu aktif (tidak pernah hidden/pause)
 if (typeof document !== 'undefined') {
@@ -2194,7 +2194,8 @@ export default function MusicPlayer() {
                 setStatusMessage('Beberapa lagu berturut-turut gagal diputar. Cek koneksi atau coba lagu lain.');
                 return;
               }
-              setStatusMessage('Lagu ini tidak bisa diputar, lanjut ke lagu berikutnya');
+              const failed = currentTrackRef.current;
+              setStatusMessage(`Tidak bisa diputar: ${failed && failed.title ? failed.title : 'lagu ini'}. Lanjut ke berikutnya`);
               if (stepNextRef.current) stepNextRef.current(true);
             };
             const tr = currentTrackRef.current;
@@ -2899,7 +2900,7 @@ export default function MusicPlayer() {
   }, [currentTrack]);
 
   // Lagu diblokir / gagal diputar: cari versi lain (video biasa, lyric video, dll) lalu coba lagi
-  tryAlternateRef.current = async (tr) => {
+  tryAlternateRef.current = async (tr, soft = false) => {
     const key = tr.origVideoId || tr.videoId;
     if (!triedVideosRef.current[key]) triedVideosRef.current[key] = new Set([key]);
     const tried = triedVideosRef.current[key];
@@ -2911,6 +2912,7 @@ export default function MusicPlayer() {
       setCurrentTrack((prev) => (prev && prev.id === tr.id ? { ...prev, videoId, origVideoId: key } : prev));
     };
     const giveUp = () => {
+      if (soft) return false; // mode cek durasi: kalau tidak ada yang lebih pas, biarkan versi sekarang
       delete videoFixRef.current[key];
       writeSaved('spideyfy-video-fix', videoFixRef.current);
       triedVideosRef.current[key] = new Set([key]);
@@ -2935,7 +2937,7 @@ export default function MusicPlayer() {
       const norm = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
       const title = norm(tr.title);
       const artist = norm(String(tr.artist || '').split(',')[0]);
-      const bad = ['cover', 'karaoke', 'live', 'remix', 'instrumental', 'slowed', 'sped', 'nightcore', 'reverb', 'reaction'];
+      const bad = ['cover', 'karaoke', 'live', 'remix', 'instrumental', 'slowed', 'sped', 'nightcore', 'reverb', 'reaction', 'acapella', 'a cappella', 'vocal', 'vocals', 'isolated', 'stem', 'stems', '8d', 'bass boosted', 'mashup', 'tutorial', 'piano version', 'minus one', 'backing track'];
       const cands = (data.alternatives || [])
         .filter((c) => c && c.videoId && !tried.has(c.videoId) && norm(c.title).includes(title))
         .map((c) => {
@@ -2947,6 +2949,7 @@ export default function MusicPlayer() {
         })
         .sort((a, b) => a.score - b.score);
       if (!cands.length) return giveUp();
+      if (soft && (cands[0].score >= 200 || Math.abs((Number(cands[0].c.durationSec) || 0) - (Number(tr.durationSec) || 0)) > 10)) return false;
       swap(cands[0].c.videoId);
       return true;
     } catch {
@@ -2993,6 +2996,37 @@ export default function MusicPlayer() {
     restorePlayerVolume();
     setIsPlaying(false);
   }, [restorePlayerVolume]);
+
+  // Cek versi lagu: bandingkan durasi dengan data iTunes; kalau beda jauh (>20 dtk), cari versi YouTube yang pas
+  const durCheckedRef = useRef(new Set());
+  useEffect(() => {
+    const tr = currentTrack;
+    if (!tr || !tr.id || !(Number(tr.durationSec) > 0)) return undefined;
+    if (durCheckedRef.current.has(tr.id)) return undefined;
+    durCheckedRef.current.add(tr.id);
+    const ctl = new AbortController();
+    const to = setTimeout(() => ctl.abort(), 6000);
+    (async () => {
+      try {
+        const r = await fetch(
+          `${API_BASE}/api/ytmusic?meta=1&title=${encodeURIComponent(tr.title)}&artist=${encodeURIComponent(firstArtistOf(tr.artist))}`,
+          { signal: ctl.signal }
+        );
+        if (!r.ok) return;
+        const d = await r.json();
+        const ref = Number(d && d.durationSec) || 0;
+        const cur = currentTrackRef.current;
+        if (ref > 0 && Math.abs(Number(tr.durationSec) - ref) > 20 && cur && cur.id === tr.id && tryAlternateRef.current) {
+          await tryAlternateRef.current({ ...cur, durationSec: ref }, true);
+        }
+      } catch {
+        // abaikan
+      } finally {
+        clearTimeout(to);
+      }
+    })();
+    return () => clearTimeout(to);
+  }, [currentTrack?.id]);
 
   // Kecepatan putar (disimpan; dipasang ulang tiap ganti lagu karena pemutar bisa mereset)
   useEffect(() => {
@@ -3391,18 +3425,37 @@ export default function MusicPlayer() {
     setPickerTrack(null);
     flashQueue('Menyiapkan radio...');
     const art = artistOf(track);
-    const queries = [`${art} songs`, ...seedQueries([track], 1), `${track.title} ${art} mix`].filter(Boolean);
     const ctl = new AbortController();
-    const to = setTimeout(() => ctl.abort(), 9000);
+    const to = setTimeout(() => ctl.abort(), 12000);
     try {
-      const lists = await Promise.all(queries.map((q) => fetchSongs(q, ctl.signal).catch(() => [])));
       const seen = new Set([track.id]);
-      const merged = mergeAlternating(lists, 60).filter((s) => {
-        if (!s || seen.has(s.id)) return false;
-        seen.add(s.id);
-        return true;
-      });
-      const picked = shuffle(merged).slice(0, 30);
+      const take = (arr) =>
+        (arr || []).filter((s) => {
+          if (!s || !s.id || seen.has(s.id)) return false;
+          seen.add(s.id);
+          return true;
+        });
+      let picked = [];
+      // 1) Lagu mirip dari Last.fm lewat server (kalau LASTFM_API_KEY sudah diisi)
+      try {
+        const r = await fetch(
+          `${API_BASE}/api/ytmusic?similar=1&title=${encodeURIComponent(track.title)}&artist=${encodeURIComponent(firstArtistOf(track.artist))}`,
+          { signal: ctl.signal }
+        );
+        if (r.ok) {
+          const d = await r.json();
+          picked = take((Array.isArray(d.songs) ? d.songs : []).map(toSong));
+        }
+      } catch {
+        // lanjut ke cadangan
+      }
+      // 2) Cadangan / pelengkap: pencarian serupa
+      if (picked.length < 12) {
+        const queries = [`${art} songs`, ...seedQueries([track], 1), `${track.title} ${art} mix`].filter(Boolean);
+        const lists = await Promise.all(queries.map((q) => fetchSongs(q, ctl.signal).catch(() => [])));
+        picked = [...picked, ...shuffle(take(mergeAlternating(lists, 60)))];
+      }
+      picked = picked.slice(0, 30);
       if (!picked.length) {
         flashQueue('Radio belum bisa disiapkan');
         return;
