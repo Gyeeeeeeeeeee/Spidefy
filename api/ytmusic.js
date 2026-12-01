@@ -180,7 +180,7 @@ export default async function handler(req, res) {
       if (top && top.artistId && artistTokens.length && rest.length && norm(q).includes(norm(top.name))) {
         const fetched = await Promise.race([
           ytm.getArtistSongs(top.artistId),
-          new Promise((resolve) => setTimeout(() => resolve([]), 4000)),
+          new Promise((resolve) => setTimeout(() => resolve([]), 2500)),
         ]);
         const matched = (Array.isArray(fetched) ? fetched : []).filter((s) => {
           const tt = toks(s.name);
@@ -201,8 +201,9 @@ export default async function handler(req, res) {
     songs = rankByQuery(songs, q, (s) => ({ title: s.name, artist: s.artist?.name, extra: s.album?.name }));
     albums = rankByQuery(albums, q, (a) => ({ title: a.name, artist: a.artist?.name }));
 
-    res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
+    res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=120');
     res.status(200).json({
+      rank: 3, // penanda versi pengurutan: kalau tidak ada di JSON, berarti server lama masih aktif
       songs: songs.map((s) => ({
         videoId: s.videoId,
         title: s.name,
