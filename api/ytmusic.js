@@ -15,6 +15,39 @@ const thumb = (t, videoId) => {
 // Samakan teks untuk dibandingkan (buang tanda kurung seperti "(Remastered)")
 const norm = (x) => String(x || '').toLowerCase().replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
 
+// ---- Urutkan hasil pencarian: yang paling cocok dengan ketikan (judul + artis) naik ke atas ----
+const STOP = new Set(['the', 'a', 'an', 'of', 'feat', 'ft', 'official', 'audio', 'lyrics', 'lyric', 'lirik', 'video', 'song', 'lagu']);
+const BAD = ['remix', 'cover', 'karaoke', 'live', 'instrumental', 'slowed', 'sped', 'nightcore', 'acapella', 'a cappella', '8d', 'reverb', 'tribute', 'mashup'];
+const toks = (x) => norm(x).split(' ').filter((t) => t && !STOP.has(t));
+
+function rankByQuery(list, q, pick) {
+  const nq = norm(q);
+  const qt = [...new Set(toks(q))];
+  if (!qt.length || !Array.isArray(list) || list.length < 2) return list;
+  const scored = list.map((item, idx) => {
+    const { title, artist, extra } = pick(item);
+    const tt = toks(title);
+    const at = toks(artist);
+    const et = toks(extra);
+    const all = new Set([...tt, ...at, ...et]);
+    const covered = qt.filter((t) => all.has(t)).length;
+    const titleHits = qt.filter((t) => tt.includes(t)).length;
+    const artistHits = qt.filter((t) => at.includes(t)).length;
+    const nt = norm(title);
+    let score = (covered / qt.length) * 4;
+    score += (titleHits / Math.max(1, tt.length)) * 2;
+    if (artistHits > 0) score += 1;
+    if (nt && nq.includes(nt)) score += 2; // judul lagu muncul utuh di ketikan
+    const extraTitle = tt.filter((t) => !qt.includes(t)).length;
+    score -= Math.min(extraTitle, 6) * 0.15;
+    const raw = String(title || '').toLowerCase();
+    if (BAD.some((w) => raw.includes(w) && !nq.includes(w))) score -= 1.5;
+    return { item, score: score - idx * 0.01 };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  return scored.map((x) => x.item);
+}
+
 async function getJson(url, ms = 6000) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), ms);
@@ -124,12 +157,16 @@ export default async function handler(req, res) {
       });
       return;
     }
-    const [songs, albums, artists, playlists] = await Promise.all([
+    let [songs, albums, artists, playlists] = await Promise.all([
       ytm.searchSongs(q),
       ytm.searchAlbums(q),
       ytm.searchArtists(q),
       ytm.searchPlaylists(q),
     ]);
+
+    // Prioritaskan yang paling cocok dengan yang dicari (judul + artis)
+    songs = rankByQuery(songs, q, (s) => ({ title: s.name, artist: s.artist?.name, extra: s.album?.name }));
+    albums = rankByQuery(albums, q, (a) => ({ title: a.name, artist: a.artist?.name }));
 
     res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
     res.status(200).json({
