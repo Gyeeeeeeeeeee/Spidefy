@@ -2738,7 +2738,7 @@ export default function MusicPlayer() {
         ? `${API_BASE}/api/ytmusic?q=${encodeURIComponent(trimmed)}`
         : `${API_BASE}/api/ytmusic`;
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4500);
+      const timeout = setTimeout(() => controller.abort(), 9000);
 
       const res = await fetch(endpoint, { signal: controller.signal });
       clearTimeout(timeout);
