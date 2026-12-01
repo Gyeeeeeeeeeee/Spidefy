@@ -15,10 +15,14 @@ const thumb = (t, videoId) => {
 // Samakan teks untuk dibandingkan (buang tanda kurung seperti "(Remastered)")
 const norm = (x) => String(x || '').toLowerCase().replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
 
-// ---- Urutkan hasil pencarian: yang paling cocok dengan ketikan (judul + artis) naik ke atas ----
+// ---- Urutkan hasil pencarian: yang paling cocok dengan ketikan (judul + artis ASLI) naik ke atas ----
 const STOP = new Set(['the', 'a', 'an', 'of', 'feat', 'ft', 'official', 'audio', 'lyrics', 'lyric', 'lirik', 'video', 'song', 'lagu']);
-const BAD = ['remix', 'cover', 'karaoke', 'live', 'instrumental', 'slowed', 'sped', 'nightcore', 'acapella', 'a cappella', '8d', 'reverb', 'tribute', 'mashup'];
+// Versi tiruan (instrumental, tribute, 8-bit, dll) paling bawah; remix/live/cover tetap ada tapi di bawah versi asli
+const FAKE = ['instrumental', 'karaoke', 'tribute', '8 bit', '8bit', 'lullaby', 'dreamers', 'string quartet', 'made famous', 'originally performed', 'backing track', 'minus one', 'rendition', 'piano version', 'music box'];
+const ALT = ['remix', 'cover', 'live', 'slowed', 'sped', 'nightcore', 'acapella', 'a cappella', '8d', 'reverb', 'mashup', 'acoustic', 'extended'];
 const toks = (x) => norm(x).split(' ').filter((t) => t && !STOP.has(t));
+const flat = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const hasWord = (text, w) => ` ${text} `.includes(` ${w} `);
 
 function rankByQuery(list, q, pick) {
   const nq = norm(q);
@@ -28,20 +32,23 @@ function rankByQuery(list, q, pick) {
     const { title, artist, extra } = pick(item);
     const tt = toks(title);
     const at = toks(artist);
-    const et = toks(extra);
-    const all = new Set([...tt, ...at, ...et]);
-    const covered = qt.filter((t) => all.has(t)).length;
-    const titleHits = qt.filter((t) => tt.includes(t)).length;
-    const artistHits = qt.filter((t) => at.includes(t)).length;
+    const na = norm(artist);
     const nt = norm(title);
-    let score = (covered / qt.length) * 4;
-    score += (titleHits / Math.max(1, tt.length)) * 2;
-    if (artistHits > 0) score += 1;
+    const nx = norm(extra);
+    const titleHits = qt.filter((t) => tt.includes(t)).length;
+    let score = (titleHits / qt.length) * 3 + (titleHits / Math.max(1, tt.length)) * 2;
     if (nt && nq.includes(nt)) score += 2; // judul lagu muncul utuh di ketikan
-    const extraTitle = tt.filter((t) => !qt.includes(t)).length;
-    score -= Math.min(extraTitle, 6) * 0.15;
-    const raw = String(title || '').toLowerCase();
-    if (BAD.some((w) => raw.includes(w) && !nq.includes(w))) score -= 1.5;
+    // Artis: nama artis utuh ada di ketikan = sangat kuat (Maroon 5 untuk "maroon 5 one more night")
+    if (na && nq.includes(na)) score += 5;
+    else if (at.some((t) => qt.includes(t))) score += 1.5;
+    // Judul yang kelebihan kata (mis. "(Extended Mix)")
+    score -= Math.min(tt.filter((t) => !qt.includes(t)).length, 6) * 0.15;
+    // Versi tiruan: lihat judul, artis, dan album (mis. artis "Piano Dreamers", "White Knight Instrumental")
+    // (pakai teks utuh, karena norm() membuang isi kurung seperti "(Remix)" atau "(Live)")
+    const all = flat(`${title} ${artist} ${extra}`);
+    const fq = flat(q);
+    if (FAKE.some((w) => hasWord(all, w) && !hasWord(fq, w))) score -= 6;
+    if (ALT.some((w) => hasWord(all, w) && !hasWord(fq, w))) score -= 1.5;
     return { item, score: score - idx * 0.01 };
   });
   scored.sort((a, b) => b.score - a.score);
@@ -163,6 +170,32 @@ export default async function handler(req, res) {
       ytm.searchArtists(q),
       ytm.searchPlaylists(q),
     ]);
+
+    // Kalau ketikan memuat nama artis, tambahkan juga lagu-lagu asli artis itu
+    // (hasil pencarian biasa sering penuh versi instrumental / tribute)
+    try {
+      const top = artists && artists[0];
+      const artistTokens = top ? toks(top.name) : [];
+      const rest = toks(q).filter((t) => !artistTokens.includes(t));
+      if (top && top.artistId && artistTokens.length && rest.length && norm(q).includes(norm(top.name))) {
+        const fetched = await Promise.race([
+          ytm.getArtistSongs(top.artistId),
+          new Promise((resolve) => setTimeout(() => resolve([]), 4000)),
+        ]);
+        const matched = (Array.isArray(fetched) ? fetched : []).filter((s) => {
+          const tt = toks(s.name);
+          return rest.filter((t) => tt.includes(t)).length >= Math.ceil(rest.length * 0.67);
+        });
+        const seenIds = new Set();
+        songs = [...matched, ...songs].filter((s) => {
+          if (!s || !s.videoId || seenIds.has(s.videoId)) return false;
+          seenIds.add(s.videoId);
+          return true;
+        });
+      }
+    } catch {
+      // abaikan, pakai hasil pencarian biasa
+    }
 
     // Prioritaskan yang paling cocok dengan yang dicari (judul + artis)
     songs = rankByQuery(songs, q, (s) => ({ title: s.name, artist: s.artist?.name, extra: s.album?.name }));
